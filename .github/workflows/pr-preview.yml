@@ -1,0 +1,114 @@
+# Publishes every pull request to GitHub Pages so reviewers can click a link
+# instead of cloning the PR. Each PR lands in its own folder on the gh-pages
+# branch (pr-12/, pr-13/, ...) and gets a comment with the link.
+#
+# One-time setup, after the first run has created the gh-pages branch:
+#   Settings > Pages > Source: "Deploy from a branch" > gh-pages, / (root)
+#
+# Security: this runs on pull_request_target so it can push and comment on PRs
+# from forks. The PR's files are only ever copied, never executed. Do not add
+# steps that run code from the `pr/` folder (npm install, build scripts, ...).
+
+name: PR preview
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  pages: read
+
+concurrency:
+  group: pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the preview scripts (base branch, trusted)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/pr-preview
+
+      - name: Check out the PR (untrusted, copied only)
+        if: github.event.action != 'closed'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+
+      - name: Publish to gh-pages
+        env:
+          PR_DIR: ${{ github.workspace }}/pr
+          TEMPLATE_DIR: ${{ github.workspace }}/.github/pr-preview
+          WORK_DIR: ${{ runner.temp }}/pr-preview
+          PAGES_REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_STATE: ${{ github.event.pull_request.merged && 'merged' || github.event.pull_request.state }}
+        run: bash .github/pr-preview/deploy.sh
+
+      - name: Work out the preview URL
+        if: github.event.action != 'closed'
+        id: url
+        run: |
+          base=$(gh api "repos/$REPO/pages" --jq .html_url 2>/dev/null || true)
+          if [[ "$base" != http* ]]; then
+            owner=${REPO%%/*}
+            base="https://${owner,,}.github.io/${REPO#*/}/"
+            echo "pages_enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "base=${base%/}/" >> "$GITHUB_OUTPUT"
+          echo "preview=${base%/}/pr-$PR_NUMBER/" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for GitHub Pages
+        if: github.event.action != 'closed' && steps.url.outputs.pages_enabled != 'false'
+        id: wait
+        env:
+          PREVIEW: ${{ steps.url.outputs.preview }}
+        run: |
+          for _ in $(seq 1 30); do
+            if [[ "$(curl -fsL "${PREVIEW}.pr-preview-sha" 2>/dev/null)" == "$PR_SHA" ]]; then
+              echo "live=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Pages has not picked up $PR_SHA yet, commenting anyway."
+
+      - name: Comment on the PR
+        if: github.event.action != 'closed'
+        env:
+          PREVIEW: ${{ steps.url.outputs.preview }}
+          BASE: ${{ steps.url.outputs.base }}
+          LIVE: ${{ steps.wait.outputs.live }}
+          PAGES_ENABLED: ${{ steps.url.outputs.pages_enabled }}
+        run: |
+          marker='<!-- pr-preview -->'
+          if [[ "$PAGES_ENABLED" == "false" ]]; then
+            note="GitHub Pages is not turned on for this repo yet, so the link will 404. A maintainer needs to set Settings > Pages to deploy from the \`gh-pages\` branch."
+          elif [[ "$LIVE" == "true" ]]; then
+            note="It is live now."
+          else
+            note="GitHub Pages is still catching up, give it a minute."
+          fi
+          body=$(printf '%s\n### 🧟 Preview for this PR\n\n**%s**\n\nBuilt from %s. %s\n\n[All previews](%s)\n' \
+            "$marker" "$PREVIEW" "$PR_SHA" "$note" "$BASE")
+
+          existing=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- pr-preview -->"))) | .id' | head -n 1)
+          if [[ -n "$existing" ]]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -f body="$body" > /dev/null
+          else
+            gh api "repos/$REPO/issues/$PR_NUMBER/comments" -f body="$body" > /dev/null
+          fi

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>FrankenSite PR previews</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --bg: #f4f1e8;
+            --ink: #1d2118;
+            --muted: #666b5c;
+            --line: #1d2118;
+            --card: #fffdf6;
+            --stitch: #3f7d3a;
+            --open: #3f7d3a;
+            --merged: #6b4fa3;
+            --closed: #a33b3b;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #14170f;
+                --ink: #e6e9d8;
+                --muted: #969c86;
+                --line: #e6e9d8;
+                --card: #1c2016;
+                --stitch: #8fd07c;
+                --open: #8fd07c;
+                --merged: #b9a1ee;
+                --closed: #f08a8a;
+            }
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font-family: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+            line-height: 1.5;
+        }
+        main {
+            max-width: 46rem;
+            margin: 0 auto;
+            padding: 3rem 1.25rem 4rem;
+        }
+        h1 {
+            margin: 0;
+            font-size: clamp(1.6rem, 6vw, 2.4rem);
+            line-height: 1.15;
+            text-wrap: balance;
+        }
+        .lede { margin: 0.75rem 0 0; color: var(--muted); max-width: 34rem; }
+        a { color: inherit; }
+        a:focus-visible { outline: 3px solid var(--stitch); outline-offset: 3px; }
+
+        /* The stitches holding the monster together. */
+        .seam {
+            height: 14px;
+            margin: 2rem 0;
+            border-top: 2px solid var(--line);
+            background: repeating-linear-gradient(90deg,
+                transparent 0 12px, var(--stitch) 12px 15px, transparent 15px 27px) 0 -8px / 100% 14px no-repeat;
+            position: relative;
+            top: 7px;
+        }
+
+        ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+        li {
+            display: grid;
+            grid-template-columns: auto 1fr auto;
+            gap: 0.25rem 1rem;
+            align-items: baseline;
+            padding: 0.9rem 1rem;
+            background: var(--card);
+            border: 2px solid var(--line);
+            box-shadow: 4px 4px 0 var(--line);
+        }
+        .num { font-weight: 700; font-variant-numeric: tabular-nums; }
+        .title { font-weight: 700; overflow-wrap: anywhere; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+        .title:hover { color: var(--stitch); }
+        .state { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; }
+        .state.open { color: var(--open); }
+        .state.merged { color: var(--merged); }
+        .state.closed { color: var(--closed); }
+        .meta { grid-column: 2 / -1; color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+        .empty { color: var(--muted); }
+        @media (max-width: 30rem) {
+            li { grid-template-columns: auto 1fr; }
+            .state { grid-column: 2; grid-row: 2; }
+            .meta { grid-column: 2; }
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>FrankenSite PR previews</h1>
+        <p class="lede">Every pull request, live, so you can review it without cloning anything.</p>
+        <div class="seam" aria-hidden="true"></div>
+        <ul id="list"></ul>
+        <p class="empty" id="empty">Loading previews...</p>
+    </main>
+    <script>
+        // PR titles and usernames are untrusted: only ever set them as text.
+        const list = document.getElementById("list");
+        const empty = document.getElementById("empty");
+        const el = (tag, cls, text) => {
+            const node = document.createElement(tag);
+            if (cls) node.className = cls;
+            if (text != null) node.textContent = text;
+            return node;
+        };
+        const safeUrl = (url) => (typeof url === "string" && url.startsWith("https://github.com/") ? url : null);
+
+        fetch("previews.json", { cache: "no-store" })
+            .then((res) => (res.ok ? res.json() : {}))
+            .then((data) => {
+                const previews = Object.values(data).sort((a, b) => b.number - a.number);
+                if (!previews.length) {
+                    empty.textContent = "No previews yet. Open a pull request and one shows up here.";
+                    return;
+                }
+                empty.remove();
+                for (const p of previews) {
+                    const number = Number(p.number);
+                    if (!Number.isInteger(number)) continue;
+                    const state = ["open", "merged", "closed"].includes(p.state) ? p.state : "open";
+                    const li = el("li");
+                    li.append(el("span", "num", "#" + number));
+
+                    const title = el("a", "title", p.title || "Untitled pull request");
+                    title.href = "pr-" + number + "/";
+                    li.append(title);
+                    li.append(el("span", "state " + state, state));
+
+                    const meta = el("div", "meta");
+                    const bits = [];
+                    if (p.author) bits.push("by " + p.author);
+                    if (p.updated) bits.push("updated " + new Date(p.updated).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }));
+                    meta.append(bits.join(", "));
+                    const prUrl = safeUrl(p.url);
+                    if (prUrl) {
+                        if (bits.length) meta.append(" · ");
+                        const link = el("a", null, "view on GitHub");
+                        link.href = prUrl;
+                        meta.append(link);
+                    }
+                    li.append(meta);
+                    list.append(li);
+                }
+            })
+            .catch(() => {
+                empty.textContent = "Could not load the list of previews.";
+            });
+    </script>
+</body>
+</html>
